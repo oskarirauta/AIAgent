@@ -171,6 +171,7 @@ bool Config::model_requests_1m_context(const std::string& model) {
 // namespace, so for those we rely on the provider's live listing instead.
 const std::vector<std::string>& Config::known_models_for(const std::string& provider) {
     static const std::vector<std::string> anthropic_models = {
+        "claude-opus-5-5",
         "claude-opus-5",
         "claude-opus-4-8",
         "claude-sonnet-4-6",
