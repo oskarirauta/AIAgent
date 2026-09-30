@@ -369,6 +369,12 @@ std::vector<StyledSpan> SyntaxHighlighter::highlight_markdown(const std::string&
         size_t start = i;
         while ( i < line.size() && line[i] != '#' && line[i] != '`' && line[i] != '*' && line[i] != '_' && line[i] != '[' )
             i++;
+        // If no special character was found and i didn't advance (e.g. an
+        // unmatched '[', '*', or '_' that fell through all the handlers
+        // above without consuming it), force progress by one character to
+        // avoid an infinite loop on the same position.
+        if ( i == start )
+            i++;
         push_plain(start, i);
     }
     if ( spans.empty()) spans.push_back({ "", 0, false, false });
