@@ -317,10 +317,12 @@ void Client::post_stream(const std::string& url, const std::string& auth_header,
     curl_easy_setopt(c, CURLOPT_HEADERDATA, &_headers);
     // No hard total timeout for streaming — a long answer (deep thinking + a long
     // reply) legitimately takes minutes. Instead abort only if the connection
-    // stalls: less than 1 byte/s for 120s. Plus a bounded connect timeout.
+    // stalls: less than 1 byte/s for the configured stall timeout (default 300s,
+    // raised from the previous 120s so slow gateways like ghostcli.dev do not
+    // drop mid-stream during extended thinking). Plus a bounded connect timeout.
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 30L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 120L);
+    curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, static_cast<long>(stream_stall_timeout));
     curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
 

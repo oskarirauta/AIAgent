@@ -13,6 +13,124 @@ namespace agent::tools {
 
 namespace {
 
+// Levenshtein distance for fuzzy filename matching.
+static size_t levenshtein(const std::string& a, const std::string& b) {
+    size_t m = a.size(), n = b.size();
+    if ( m == 0 ) return n;
+    if ( n == 0 ) return m;
+    std::vector<size_t> prev(n + 1), curr(n + 1);
+    for ( size_t j = 0; j <= n; ++j ) prev[j] = j;
+    for ( size_t i = 1; i <= m; ++i ) {
+        curr[0] = i;
+        for ( size_t j = 1; j <= n; ++j ) {
+            size_t cost = ( std::tolower(static_cast<unsigned char>(a[i-1])) ==
+                            std::tolower(static_cast<unsigned char>(b[j-1])) ) ? 0 : 1;
+            curr[j] = std::min({ prev[j] + 1, curr[j-1] + 1, prev[j-1] + cost });
+        }
+        std::swap(prev, curr);
+    }
+    return prev[n];
+}
+
+// Normalize a filename stem for comparison: lowercase, replace '-' with '_',
+// strip common extensions (.cpp/.hpp/.h/.c/.cc/.cxx/.hh/.hxx).
+static std::string normalize_stem(const std::string& name) {
+    std::string s = name;
+    // Strip extension
+    static const std::vector<std::string> exts = { ".cpp", ".hpp", ".h", ".c", ".cc", ".cxx", ".hh", ".hxx" };
+    for ( const auto& ext : exts ) {
+        if ( s.size() > ext.size() &&
+             std::equal(ext.rbegin(), ext.rend(), s.rbegin(),
+                        [](char a, char b){ return std::tolower(static_cast<unsigned char>(a)) ==
+                                                   std::tolower(static_cast<unsigned char>(b)); })) {
+            s = s.substr(0, s.size() - ext.size());
+            break;
+        }
+    }
+    // Lowercase and normalize separators
+    for ( auto& c : s ) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if ( c == '-' ) c = '_';
+    }
+    return s;
+}
+
+// Suggest similar files when a path is not found. Checks the same directory first,
+// then optionally searches the project tree. If `search_content` is non-empty,
+// also checks whether candidate files contain that string (e.g. a symbol name
+// from edit_file's old_string) and prioritizes matches.
+static std::string suggest_similar_files(const std::string& missing_path,
+                                         const std::string& search_content = "") {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path target(missing_path);
+    fs::path parent = target.parent_path();
+    if ( parent.empty()) parent = ".";
+    std::string target_stem = normalize_stem(target.filename().string());
+    if ( target_stem.empty())
+        return "";
+
+    struct Candidate {
+        std::string path;
+        size_t distance;
+        bool content_match;
+    };
+    std::vector<Candidate> candidates;
+
+    // Collect files from the same directory.
+    if ( fs::is_directory(parent, ec)) {
+        for ( auto it = fs::directory_iterator(parent, ec); it != fs::directory_iterator(); it.increment(ec)) {
+            if ( ec || !it->is_regular_file(ec)) continue;
+            std::string fname = it->path().filename().string();
+            std::string stem = normalize_stem(fname);
+            if ( stem.empty()) continue;
+            size_t dist = levenshtein(target_stem, stem);
+            // Accept if distance <= 3 or <= 40% of the longer stem length.
+            size_t max_len = std::max(target_stem.size(), stem.size());
+            if ( dist <= 3 || ( max_len > 0 && dist * 100 / max_len <= 40 )) {
+                bool cm = false;
+                if ( !search_content.empty()) {
+                    std::ifstream f(it->path(), std::ios::in);
+                    if ( f.is_open()) {
+                        std::string line;
+                        while ( std::getline(f, line)) {
+                            if ( line.find(search_content) != std::string::npos ) {
+                                cm = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                candidates.push_back({ it->path().string(), dist, cm });
+            }
+        }
+    }
+
+    // Sort: content matches first, then by distance.
+    std::sort(candidates.begin(), candidates.end(),
+              [](const Candidate& a, const Candidate& b) {
+                  if ( a.content_match != b.content_match )
+                      return a.content_match > b.content_match;
+                  return a.distance < b.distance;
+              });
+
+    if ( candidates.empty())
+        return "";
+
+    std::string hint = "\nDid you mean one of these?";
+    size_t shown = 0;
+    for ( const auto& c : candidates ) {
+        if ( shown >= 5 ) break;
+        hint += "\n  - " + c.path;
+        if ( c.content_match )
+            hint += " (contains '" + search_content + "')";
+        else if ( c.distance == 0 )
+            hint += " (same name, different extension/separator)";
+        ++shown;
+    }
+    return hint;
+}
+
 constexpr size_t DEFAULT_LINES   = 160;     // lines returned when no limit is given
 constexpr size_t MAX_LINE_CHARS  = 2000;    // per-line cap (avoids one huge line flooding context)
 constexpr size_t MAX_TOTAL_BYTES = 12000;   // overall output cap (keep tool results cheap to replay)
@@ -53,8 +171,11 @@ std::string read_file_section(const std::string& path, long offset, long limit, 
                " bytes; limit " + std::to_string(MAX_INPUT_BYTES) + ")";
 
     std::ifstream ifd(path, std::ios::in | std::ios::binary);
-    if ( !ifd.is_open())
-        return std::string("error: cannot open file: ") + path;
+    if ( !ifd.is_open()) {
+        std::string err = std::string("error: cannot open file: ") + path;
+        err += suggest_similar_files(path);
+        return err;
+    }
 
     std::string prefix(BINARY_SNIFF_BYTES, '\0');
     ifd.read(&prefix[0], static_cast<std::streamsize>(prefix.size()));
@@ -153,6 +274,7 @@ std::string ReadFile::execute(const JSON& args) {
         JSON arr = args["paths"];
         std::string out;
         int shown = 0;
+        std::vector<std::string> failed_paths;
         for ( size_t i = 0; i < arr.size(); ++i ) {
             std::string p = common::trim_ws(arr[i].to_string());
             if ( p.empty())
@@ -167,10 +289,17 @@ std::string ReadFile::execute(const JSON& args) {
             out += "===== " + p + " =====\n" + section;
             if ( _tracker && section.rfind("error:", 0) != 0 )
                 _tracker->note(p);
+            else if ( section.rfind("error: cannot open file:", 0) == 0 )
+                failed_paths.push_back(p);
             ++shown;
         }
         if ( shown == 0 )
             return "error: no readable files given in paths";
+        if ( !failed_paths.empty()) {
+            out += "\n\n[bulk summary: " + std::to_string(shown - static_cast<int>(failed_paths.size())) +
+                   "/" + std::to_string(shown) + " files read successfully; " +
+                   std::to_string(failed_paths.size()) + " failed]";
+        }
         return out;
     }
 

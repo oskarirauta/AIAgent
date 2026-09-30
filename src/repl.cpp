@@ -1117,6 +1117,9 @@ std::string Repl::compact_history(size_t keep_tail) {
         bool done = false;
         size_t got_chars = 0;
         _provider->stream_reset();
+        // Apply the configured stall timeout so slow gateways do not drop
+        // the connection mid-stream during compaction either.
+        _client.stream_stall_timeout = _config.stream_stall_timeout;
         _client.post_stream(_provider->stream_endpoint(), _provider->auth_header(),
             _provider->auth_value(), _provider->extra_headers(), body,
             [&](const std::string& chunk) {
@@ -1720,6 +1723,11 @@ std::string Repl::process_turn(const std::string& prompt, std::function<void(con
                     std::string buffer;
                     bool done = false;
                     _provider->stream_reset();
+
+                    // Apply the configured stall timeout so slow gateways
+                    // (e.g. ghostcli.dev during extended thinking) do not
+                    // drop the connection mid-stream.
+                    _client.stream_stall_timeout = _config.stream_stall_timeout;
 
                     _client.post_stream(_provider->stream_endpoint(), _provider->auth_header(), _provider->auth_value(), headers, body,
                         [&](const std::string& chunk) {
@@ -3158,6 +3166,10 @@ std::string Repl::handle_command(const std::string& line) {
                    ( match.alternatives.empty()
                      ? ""
                      : "\nalso matched: " + common::join_vector(match.alternatives, ", ") );
+        if ( !match.alternatives.empty() )
+            return "model set to " + chosen + "\nwarning: \"" + common::trim_ws(args) +
+                   "\" not recognized; did you mean: " +
+                   common::join_vector(match.alternatives, ", ");
         return "model set to " + chosen;
     }
 
@@ -3485,6 +3497,11 @@ void Repl::run_tty() {
             }
         },
         _config, _conversation, _stats);
+    // Inject a save callback so the worker thread can persist conversation
+    // state even when process_turn throws (e.g. gateway timeout, network
+    // error). Without this, a crash mid-turn loses the partial assistant
+    // reply and any completed tool results from that turn.
+    inline_repl.set_save_callback([this]() { this->save_conversation(); });
 
     _registry.set_mode(tool_mode());
     _registry.set_strict(_config.strict);

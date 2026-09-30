@@ -112,6 +112,13 @@ public:
     // list_directory) from one model turn concurrently. On by default.
     bool parallel_tools = true;
 
+    // Streaming stall timeout (seconds): abort the transfer only if no bytes
+    // arrive for this long. Raised from libcurl's default so slow gateways
+    // (e.g. ghostcli.dev during extended thinking) do not drop mid-stream.
+    // 180s balances tolerance for slow thinking with responsiveness — 300s
+    // made the app feel frozen during gateway stalls.
+    size_t stream_stall_timeout = 180;
+
     // Path to an MCP servers config ({"mcpServers": {...}}). Empty = look in the
     // default locations (<home>/mcp.json and ./.mcp.json).
     std::string mcp_config;

@@ -659,8 +659,19 @@ void InlineRepl::resume_last_exchange() {
         wr("\n" + _theme.dim + "  … earlier part omitted · /history for the full log" + Theme::reset + "\n");
 
     begin_reply();
-    for ( size_t i = start; i < lines.size(); ++i )
-        emit_reply_line(lines[i]);
+    for ( size_t i = start; i < lines.size(); ++i ) {
+        // Strip internal control markers like [[TASK_COMPLETE]] that may have
+        // leaked into saved history; they can confuse the renderer or indicate
+        // a truncated/corrupt turn that shouldn't be replayed verbatim.
+        std::string clean = lines[i];
+        size_t pos;
+        while ( (pos = clean.find("[[TASK_COMPLETE]]")) != std::string::npos )
+            clean.erase(pos, 17);
+        while ( (pos = clean.find("[[TASK_BLOCKED]]")) != std::string::npos )
+            clean.erase(pos, 16);
+        if ( !common::trim_ws(clean).empty() )
+            emit_reply_line(clean);
+    }
     _in_reply = false;
     if ( _in_code ) { _in_code = false; _code_lang = Language::none; }
 }
@@ -2199,41 +2210,54 @@ void InlineRepl::start_turn(const std::string& line, const std::string& display,
     agent::turn_abort.store(false, std::memory_order_relaxed);
 
     _worker = std::thread([this, line]() {
-        std::string reply = _callback(
-            line,
-            // ── Stream ingress ────────────────────────────────────────────────
-            // The ONLY place raw reply text enters the inline REPL. Everything
-            // downstream (route_stream_chunk and the two drain loops) relies on
-            // an invariant established here:
-            //
-            //   Chunks arriving on this callback contain only COMPLETE UTF-8
-            //   code points — never a multi-byte character split in half.
-            //
-            // The guarantee comes from upstream, not from this file: _callback is
-            // Repl::process_turn (wired in repl.cpp), which pushes every provider
-            // chunk through a stateful StreamTextSanitizer. That class buffers a
-            // trailing partial sequence until the continuation bytes arrive, so a
-            // character split across two HTTP chunks is reassembled before it ever
-            // reaches us. cURL splits on arbitrary byte boundaries, so without
-            // that pass this queue WOULD receive half characters.
-            //
-            // Consequence: the consumers may use the cheap, stateless
-            // sanitize_stream_text(), which strips terminal control bytes but is
-            // byte-preserving above 0x20 (it deliberately does not validate UTF-8;
-            // see the note on that function). Two rules follow, and both are
-            // pinned by tests in test_suite.cpp:
-            //
-            //   1. Do not add UTF-8 validation to sanitize_stream_text() — it
-            //      would drop the very continuation bytes this design keeps.
-            //   2. If a NEW producer is ever wired to this callback, it must do
-            //      its own StreamTextSanitizer pass first, or feed raw chunks
-            //      through one here before pushing.
-            [this](const std::string& chunk) {
-                std::lock_guard<std::mutex> lk(_mx);
-                _out_chunks.push(chunk);
-                _turn_streamed = true;
-            },
-            &agent::turn_abort);
+        std::string reply;
+        try {
+            reply = _callback(
+                line,
+                // ── Stream ingress ────────────────────────────────────────────────
+                // The ONLY place raw reply text enters the inline REPL. Everything
+                // downstream (route_stream_chunk and the two drain loops) relies on
+                // an invariant established here:
+                //
+                //   Chunks arriving on this callback contain only COMPLETE UTF-8
+                //   code points — never a multi-byte character split in half.
+                //
+                // The guarantee comes from upstream, not from this file: _callback is
+                // Repl::process_turn (wired in repl.cpp), which pushes every provider
+                // chunk through a stateful StreamTextSanitizer. That class buffers a
+                // trailing partial sequence until the continuation bytes arrive, so a
+                // character split across two HTTP chunks is reassembled before it ever
+                // reaches us. cURL splits on arbitrary byte boundaries, so without
+                // that pass this queue WOULD receive half characters.
+                //
+                // Consequence: the consumers may use the cheap, stateless
+                // sanitize_stream_text(), which strips terminal control bytes but is
+                // byte-preserving above 0x20 (it deliberately does not validate UTF-8;
+                // see the note on that function). Two rules follow, and both are
+                // pinned by tests in test_suite.cpp:
+                //
+                //   1. Do not add UTF-8 validation to sanitize_stream_text() — it
+                //      would drop the very continuation bytes this design keeps.
+                //   2. If a NEW producer is ever wired to this callback, it must do
+                //      its own StreamTextSanitizer pass first, or feed raw chunks
+                //      through one here before pushing.
+                [this](const std::string& chunk) {
+                    std::lock_guard<std::mutex> lk(_mx);
+                    _out_chunks.push(chunk);
+                    _turn_streamed = true;
+                },
+                &agent::turn_abort);
+        } catch ( const std::exception& e ) {
+            reply = std::string("error: ") + e.what();
+            // Persist whatever conversation state was accumulated before the
+            // failure (gateway timeout, network error, etc.) so the user does
+            // not lose the work done in this turn — the partial assistant
+            // reply and any completed tool results stay in history.
+            if ( _save_cb ) try { _save_cb(); } catch ( ... ) {}
+        } catch ( ... ) {
+            reply = "error: unknown exception during turn";
+            if ( _save_cb ) try { _save_cb(); } catch ( ... ) {}
+        }
         std::lock_guard<std::mutex> lk(_mx);
         _turn_reply = reply;
         _turn_done = true;

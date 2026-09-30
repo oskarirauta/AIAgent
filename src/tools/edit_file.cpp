@@ -12,6 +12,117 @@ namespace agent::tools {
 
 namespace {
 
+// Levenshtein distance for fuzzy filename matching.
+static size_t levenshtein(const std::string& a, const std::string& b) {
+    size_t m = a.size(), n = b.size();
+    if ( m == 0 ) return n;
+    if ( n == 0 ) return m;
+    std::vector<size_t> prev(n + 1), curr(n + 1);
+    for ( size_t j = 0; j <= n; ++j ) prev[j] = j;
+    for ( size_t i = 1; i <= m; ++i ) {
+        curr[0] = i;
+        for ( size_t j = 1; j <= n; ++j ) {
+            size_t cost = ( std::tolower(static_cast<unsigned char>(a[i-1])) ==
+                            std::tolower(static_cast<unsigned char>(b[j-1])) ) ? 0 : 1;
+            curr[j] = std::min({ prev[j] + 1, curr[j-1] + 1, prev[j-1] + cost });
+        }
+        std::swap(prev, curr);
+    }
+    return prev[n];
+}
+
+// Normalize a filename stem for comparison: lowercase, replace '-' with '_',
+// strip common extensions (.cpp/.hpp/.h/.c/.cc/.cxx/.hh/.hxx).
+static std::string normalize_stem(const std::string& name) {
+    std::string s = name;
+    static const std::vector<std::string> exts = { ".cpp", ".hpp", ".h", ".c", ".cc", ".cxx", ".hh", ".hxx" };
+    for ( const auto& ext : exts ) {
+        if ( s.size() > ext.size() &&
+             std::equal(ext.rbegin(), ext.rend(), s.rbegin(),
+                        [](char a, char b){ return std::tolower(static_cast<unsigned char>(a)) ==
+                                                   std::tolower(static_cast<unsigned char>(b)); })) {
+            s = s.substr(0, s.size() - ext.size());
+            break;
+        }
+    }
+    for ( auto& c : s ) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if ( c == '-' ) c = '_';
+    }
+    return s;
+}
+
+// Suggest similar files when a path is not found. If `search_content` is non-empty,
+// checks whether candidate files contain that string and prioritizes matches.
+static std::string suggest_similar_files(const std::string& missing_path,
+                                         const std::string& search_content = "") {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path target(missing_path);
+    fs::path parent = target.parent_path();
+    if ( parent.empty()) parent = ".";
+    std::string target_stem = normalize_stem(target.filename().string());
+    if ( target_stem.empty())
+        return "";
+
+    struct Candidate {
+        std::string path;
+        size_t distance;
+        bool content_match;
+    };
+    std::vector<Candidate> candidates;
+
+    if ( fs::is_directory(parent, ec)) {
+        for ( auto it = fs::directory_iterator(parent, ec); it != fs::directory_iterator(); it.increment(ec)) {
+            if ( ec || !it->is_regular_file(ec)) continue;
+            std::string fname = it->path().filename().string();
+            std::string stem = normalize_stem(fname);
+            if ( stem.empty()) continue;
+            size_t dist = levenshtein(target_stem, stem);
+            size_t max_len = std::max(target_stem.size(), stem.size());
+            if ( dist <= 3 || ( max_len > 0 && dist * 100 / max_len <= 40 )) {
+                bool cm = false;
+                if ( !search_content.empty()) {
+                    std::ifstream f(it->path(), std::ios::in);
+                    if ( f.is_open()) {
+                        std::string line;
+                        while ( std::getline(f, line)) {
+                            if ( line.find(search_content) != std::string::npos ) {
+                                cm = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                candidates.push_back({ it->path().string(), dist, cm });
+            }
+        }
+    }
+
+    std::sort(candidates.begin(), candidates.end(),
+              [](const Candidate& a, const Candidate& b) {
+                  if ( a.content_match != b.content_match )
+                      return a.content_match > b.content_match;
+                  return a.distance < b.distance;
+              });
+
+    if ( candidates.empty())
+        return "";
+
+    std::string hint = "\nDid you mean one of these?";
+    size_t shown = 0;
+    for ( const auto& c : candidates ) {
+        if ( shown >= 5 ) break;
+        hint += "\n  - " + c.path;
+        if ( c.content_match )
+            hint += " (contains the text you wanted to edit)";
+        else if ( c.distance == 0 )
+            hint += " (same name, different extension/separator)";
+        ++shown;
+    }
+    return hint;
+}
+
 bool json_truthy(const JSON& v) {
     if ( v == JSON::TYPE::STRING ) {
         std::string s = common::to_lower(v.to_string());
@@ -341,8 +452,34 @@ std::string EditFile::execute(const JSON& args) {
         return "error: provide a file `path`";
 
     std::error_code ec;
-    if ( !std::filesystem::is_regular_file(path, ec))
-        return "error: file does not exist: " + path + " (use write_file to create it)";
+    if ( !std::filesystem::is_regular_file(path, ec)) {
+        // Extract a short search key from old_string to prioritize candidates
+        // that contain the text the model wanted to edit.
+        std::string search_key;
+        if ( args.contains("old_string") && args["old_string"] == JSON::TYPE::STRING ) {
+            search_key = args["old_string"].to_string();
+            // Use first non-empty line as search key (avoids huge reads).
+            auto nl = search_key.find('\n');
+            if ( nl != std::string::npos )
+                search_key = search_key.substr(0, nl);
+            if ( search_key.size() > 80 )
+                search_key = search_key.substr(0, 80);
+        } else if ( args.contains("edits") && args["edits"] == JSON::TYPE::ARRAY &&
+                    args["edits"].size() > 0 ) {
+            JSON e0 = args["edits"][0];
+            if ( e0.contains("old_string") && e0["old_string"] == JSON::TYPE::STRING ) {
+                search_key = e0["old_string"].to_string();
+                auto nl = search_key.find('\n');
+                if ( nl != std::string::npos )
+                    search_key = search_key.substr(0, nl);
+                if ( search_key.size() > 80 )
+                    search_key = search_key.substr(0, 80);
+            }
+        }
+        std::string err = "error: file does not exist: " + path + " (use write_file to create it)";
+        err += suggest_similar_files(path, search_key);
+        return err;
+    }
 
     // Lost-update guard: if the file changed on disk since the model read it, the
     // old_string may match a stale region — refuse and ask for a fresh read.

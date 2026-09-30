@@ -182,6 +182,10 @@ int main(int argc, char **argv) {
                                          : "  (also matched: " + common::join_vector(match.alternatives, ", ") + ")" )
                                     << std::endl;
             config.model = match.model;
+        } else if ( !match.alternatives.empty() ) {
+            logger::notice["agent"] << "model \"" << config.model << "\" not recognized; did you mean: "
+                                    << common::join_vector(match.alternatives, ", ")
+                                    << std::endl;
         }
     }
 

@@ -54,6 +54,12 @@ public:
     // post_stream — used by /limits to surface rate-limit / quota headers.
     const std::vector<std::pair<std::string, std::string>>& last_headers() const { return _headers; }
 
+// Streaming stall timeout (seconds): abort only if no bytes arrive for this
+    // long. Default 300s; override via Config::stream_stall_timeout before calling
+    // post_stream so slow gateways (e.g. ghostcli.dev during extended thinking)
+    // do not drop mid-stream.
+    size_t stream_stall_timeout = 300;
+
 private:
     void* curl = nullptr;
     std::vector<std::pair<std::string, std::string>> _headers;

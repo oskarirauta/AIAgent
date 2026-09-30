@@ -34,6 +34,7 @@ class InlineRepl {
 public:
     using callback_t = std::function<std::string(const std::string&, std::function<void(const std::string&)>, std::atomic<bool>*)>;
     using command_cb_t = std::function<std::string(const std::string&)>; // slash command -> result text
+    using save_cb_t = std::function<void()>; // persist conversation state (e.g. on error)
 
     struct PasteItem {
         std::string placeholder; // token shown inline in the input
@@ -124,6 +125,10 @@ public:
     // Run once after the terminal is in raw mode but before the input loop — the
     // right moment for a startup confirm (e.g. approving project-local MCP).
     void set_on_ready(std::function<void()> cb) { _on_ready = std::move(cb); }
+    // Inject a callback to persist conversation state when the worker thread
+    // catches an exception (e.g. gateway timeout). Without this, a crash
+    // mid-turn loses the partial assistant reply and any completed tool results.
+    void set_save_callback(save_cb_t cb) { _save_cb = std::move(cb); }
 
     // Restore the terminal from raw mode. Safe to call more than once.
     void teardown();
@@ -277,6 +282,7 @@ private:
 
     callback_t _callback;
     command_cb_t _command_cb;
+    save_cb_t _save_cb; // persist conversation on error/abort
     std::function<void()> _on_ready;
     Config& _config;
     const Conversation& _conversation;

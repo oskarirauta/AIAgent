@@ -352,9 +352,25 @@ size_t match_score(const std::string& input, const std::string& candidate) {
     // "claude-opus-5" must stay itself and reach the API, not be rewritten to
     // "claude-opus-4-8" just because it is two edits away. An input with no
     // digits at all ("sonet") is a family shorthand and stays fuzzy-matchable.
+    // However, if the input's digits are a *superset* of the candidate's (e.g.
+    // "55" contains "5"), allow the match: the user likely typed a newer point
+    // release that isn't in our curated list yet.
     std::string in_digits = version_digits(input);
-    if ( !in_digits.empty() && in_digits != version_digits(candidate))
-        return 0;
+    std::string cand_digits = version_digits(candidate);
+    if ( !in_digits.empty() && in_digits != cand_digits ) {
+        // Allow when input digits contain candidate digits as a subsequence
+        // ("55" contains "5", "481" contains "48"). Reject true mismatches
+        // ("5" vs "48", "6" vs "5").
+        bool superset = false;
+        if ( in_digits.size() >= cand_digits.size() && !cand_digits.empty()) {
+            size_t j = 0;
+            for ( size_t i = 0; i < in_digits.size() && j < cand_digits.size(); ++i )
+                if ( in_digits[i] == cand_digits[j] ) ++j;
+            superset = ( j == cand_digits.size());
+        }
+        if ( !superset )
+            return 0;
+    }
 
     // Fuzzy: allow roughly one typo per four characters, at least one, so short
     // names do not collapse into each other ("opus" must not match "haiku").
@@ -436,8 +452,31 @@ Config::ModelMatch Config::resolve_model(const std::string& provider, const std:
     if ( scored.empty() && needle != suffixless )
         scored = score_all(suffixless);
 
-    if ( scored.empty())
+    if ( scored.empty()) {
+        // No fuzzy match via scoring; fall back to edit-distance suggestions so
+        // the user sees candidates even when the name is completely unknown
+        // (e.g. "claude-opus-5.5" vs "claude-opus-5-5").
+        struct DistCand { size_t dist; std::string name; };
+        std::vector<DistCand> dists;
+        std::string in_digits = version_digits(input);
+        for ( const auto& k : known ) {
+            // Never suggest a model with fewer version digits as a fix for a
+            // longer version: "claude-opus-5-5" should not be told to use
+            // "claude-opus-5". The user's extra digits mean a newer release.
+            std::string k_digits = version_digits(k);
+            if ( !in_digits.empty() && !k_digits.empty() &&
+                 in_digits.size() > k_digits.size() )
+                continue;
+             size_t d = edit_distance(norm_in, normalize_model(k), 6);
+             if ( d <= 6 || ( k.size() > 0 && d * 100 / k.size() <= 40 ))
+                dists.push_back({ d, k });
+        }
+        std::sort(dists.begin(), dists.end(),
+                  [](const DistCand& a, const DistCand& b){ return a.dist < b.dist; });
+        for ( size_t i = 0; i < dists.size() && i < 5; ++i )
+            result.alternatives.push_back(dists[i].name);
         return result; // unknown: pass it through untouched, the API decides
+    }
 
     std::stable_sort(scored.begin(), scored.end(),
                      [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -745,6 +784,7 @@ void Config::load(const std::string& path) {
         else if ( key == "web_search_url" ) web_search_url = value;
         else if ( key == "prompt_cache" ) prompt_cache = parse_bool(value);
         else if ( key == "parallel_tools" ) parallel_tools = parse_bool(value);
+        else if ( key == "stream_stall_timeout" ) stream_stall_timeout = parse_size(value, stream_stall_timeout, key);
         else if ( key == "tool_profile" || key == "profile" ) tool_profile = common::to_lower(trim(value));
         else if ( key == "plan" || key == "plan_mode" ) plan_mode = parse_bool(value);
         else if ( key == "steering" ) steering = trim(value);

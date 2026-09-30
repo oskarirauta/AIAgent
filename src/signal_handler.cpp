@@ -34,9 +34,19 @@ static void signal_handler(int signum) {
 
     if ( signum == SIGINT ) {
         // While a turn is running, the first Ctrl-C aborts just that request and
-        // keeps the REPL alive.
+        // keeps the REPL alive. A rapid second Ctrl-C (within 1s) forces an exit
+        // even if the turn is stuck (e.g. hung auto-compaction), so the user is
+        // never trapped.
         if ( turn_active.load(std::memory_order_relaxed)) {
             turn_abort.store(true, std::memory_order_relaxed);
+            struct timespec ts{};
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            int64_t now_ms = static_cast<int64_t>(ts.tv_sec) * 1000 + (ts.tv_nsec / 1000000);
+            int64_t prev = last_sigint_ms.exchange(now_ms, std::memory_order_relaxed);
+            if ( prev > 0 && (now_ms - prev) <= 1000 ) {
+                agent::InlineRepl::emergency_teardown();
+                std::_Exit(1);
+            }
             return;
         }
 
