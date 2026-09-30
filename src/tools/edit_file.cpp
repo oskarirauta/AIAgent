@@ -478,6 +478,7 @@ std::string EditFile::execute(const JSON& args) {
         }
         std::string err = "error: file does not exist: " + path + " (use write_file to create it)";
         err += suggest_similar_files(path, search_key);
+        if ( _tracker ) _tracker->note_failure(path);
         return err;
     }
 
@@ -492,8 +493,10 @@ std::string EditFile::execute(const JSON& args) {
     std::string content;
     {
         std::ifstream ifd(path, std::ios::in | std::ios::binary);
-        if ( !ifd.is_open())
+        if ( !ifd.is_open()) {
+            if ( _tracker ) _tracker->note_failure(path);
             return "error: cannot read file: " + path;
+        }
         std::stringstream ss; ss << ifd.rdbuf();
         content = ss.str();
     }

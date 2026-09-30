@@ -7,6 +7,8 @@
 #include <string>
 #include <system_error>
 #include <filesystem>
+#include <vector>
+#include <chrono>
 
 namespace agent::tools {
 
@@ -81,8 +83,32 @@ public:
         _seen.erase(canon(path));
     }
 
+    // Record a failed lookup for `path`. If the same path fails repeatedly,
+    // the tracker can suggest checking for typos or alternative names.
+    void note_failure(const std::string& path) {
+        std::string key = canon(path);
+        auto now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lk(_mx);
+        auto& entry = _failures[key];
+        entry.count++;
+        entry.last_seen = now;
+    }
+
+    // Return the number of recent failures for `path` (within last 5 minutes).
+    int failure_count(const std::string& path) const {
+        std::string key = canon(path);
+        std::lock_guard<std::mutex> lk(_mx);
+        auto it = _failures.find(key);
+        if (it == _failures.end()) return 0;
+        auto now = std::chrono::steady_clock::now();
+        auto age = std::chrono::duration_cast<std::chrono::seconds>(now - it->second.last_seen).count();
+        if (age > 300) return 0; // stale
+        return it->second.count;
+    }
+
 private:
     struct Stamp { long long mtime; std::uintmax_t size; std::uint64_t hash; bool has_hash; };
+    struct FailureEntry { int count; std::chrono::steady_clock::time_point last_seen; };
 
     static std::uint64_t hash_string(const std::string& s) {
         std::uint64_t h = 1469598103934665603ull; // FNV-1a
@@ -118,6 +144,7 @@ private:
 
     mutable std::mutex _mx;
     std::map<std::string, Stamp> _seen;
+    std::map<std::string, FailureEntry> _failures;
 };
 
 } // namespace agent::tools

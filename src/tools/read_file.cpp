@@ -289,8 +289,10 @@ std::string ReadFile::execute(const JSON& args) {
             out += "===== " + p + " =====\n" + section;
             if ( _tracker && section.rfind("error:", 0) != 0 )
                 _tracker->note(p);
-            else if ( section.rfind("error: cannot open file:", 0) == 0 )
+            else if ( section.rfind("error: cannot open file:", 0) == 0 ) {
                 failed_paths.push_back(p);
+                if ( _tracker ) _tracker->note_failure(p);
+            }
             ++shown;
         }
         if ( shown == 0 )
@@ -307,12 +309,70 @@ std::string ReadFile::execute(const JSON& args) {
     if ( !args.contains("path"))
         return "error: provide `path` (a file) or `paths` (a list of files)";
     std::string path = common::trim_ws(args["path"].to_string());
-    long offset = args.contains("offset") ? json_long(args["offset"], 1) : 1;
-    long limit  = args.contains("limit")  ? json_long(args["limit"], DEFAULT_LINES)
+    bool user_specified_window = args.contains("offset") || args.contains("limit");
+    long offset = user_specified_window && args.contains("offset") ? json_long(args["offset"], 1) : 1;
+    long limit  = user_specified_window && args.contains("limit")  ? json_long(args["limit"], DEFAULT_LINES)
                                           : static_cast<long>(DEFAULT_LINES);
     std::string out = read_file_section(path, offset, limit, MAX_TOTAL_BYTES);
     if ( _tracker && out.rfind("error:", 0) != 0 )
         _tracker->note(path);
+    else if ( _tracker && out.rfind("error: cannot open file:", 0) == 0 )
+        _tracker->note_failure(path);
+    // Auto-append a compact outline for large files when the model did not
+    // request a specific window, so it can navigate without an extra tool call.
+    if ( !user_specified_window && out.rfind("error:", 0) != 0 ) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        auto fsize = fs::file_size(path, ec);
+        // Count lines cheaply to decide whether an outline is useful.
+        size_t line_count = 0;
+        if ( !ec && fsize > 0 ) {
+            std::ifstream cnt(path, std::ios::in | std::ios::binary);
+            if ( cnt.is_open()) {
+                std::string buf;
+                while ( std::getline(cnt, buf)) ++line_count;
+            }
+        }
+        if ( line_count > 500 ) {
+            // Reuse outline_file logic by reading definitions from the same path.
+            // We inline a lightweight scan here to avoid circular deps.
+            std::ifstream src(path, std::ios::in);
+            if ( src.is_open()) {
+                std::string outline_hdr = "\n\n[file outline (" + std::to_string(line_count) + " lines total):]";
+                std::string outline_body;
+                size_t defs = 0;
+                std::string ln;
+                size_t lno = 0;
+                while ( std::getline(src, ln)) {
+                    ++lno;
+                    std::string trimmed = common::trim_ws(ln);
+                    if ( trimmed.empty()) continue;
+                    // Match common C/C++ definition patterns.
+                    bool is_def = false;
+                    if ( trimmed.find("class ") == 0 || trimmed.find("struct ") == 0 ||
+                         trimmed.find("enum ") == 0 || trimmed.find("namespace ") == 0 )
+                        is_def = true;
+                    else if ( trimmed.back() == '{' || trimmed.find("(") != std::string::npos ) {
+                        // Heuristic: line contains '(' and is not a comment/control statement.
+                        if ( trimmed.rfind("//", 0) != 0 && trimmed.rfind("#", 0) != 0 &&
+                             trimmed.rfind("if ", 0) != 0 && trimmed.rfind("for ", 0) != 0 &&
+                             trimmed.rfind("while ", 0) != 0 && trimmed.rfind("return ", 0) != 0 )
+                            is_def = true;
+                    }
+                    if ( is_def ) {
+                        outline_body += "\n  " + std::to_string(lno) + ": " + trimmed;
+                        if ( outline_body.size() > 2000 ) { // cap outline size
+                            outline_body += "\n  ... (truncated)";
+                            break;
+                        }
+                        ++defs;
+                    }
+                }
+                if ( defs > 0 )
+                    out += outline_hdr + outline_body;
+            }
+        }
+    }
     return out;
 }
 
