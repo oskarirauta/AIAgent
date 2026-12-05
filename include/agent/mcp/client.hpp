@@ -98,6 +98,8 @@ public:
 
     bool set_server_enabled(const std::string& name, bool enabled);
     bool is_server_enabled(const std::string& name) const;
+    // Offline mode: disable every HTTP server (local stdio still works).
+    void set_http_enabled(bool allow);
 
     bool any_configured() const { return !_servers.empty(); }
 

@@ -28,6 +28,56 @@ static void set_log_level(const std::string& s) {
     else logger::loglevel(logger::info);
 }
 
+static std::string setup_readline(const std::string& prompt, const std::string& def = "") {
+    std::cout << prompt;
+    if ( !def.empty())
+        std::cout << " [" << def << "]";
+    std::cout << ": " << std::flush;
+    std::string line;
+    if ( !std::getline(std::cin, line))
+        return def;
+    // trim whitespace
+    size_t a = line.find_first_not_of(" \t\r\n");
+    if ( a == std::string::npos )
+        return def;
+    size_t b = line.find_last_not_of(" \t\r\n");
+    return line.substr(a, b - a + 1);
+}
+
+static int run_setup(const std::string& config_path) {
+    std::cout << "AI Agent — first-time setup\n"
+              << "Writes a minimal config to " << config_path << "\n"
+              << "Providers: openai, anthropic, moonshot, openrouter (API key),\n"
+              << "  ollama (local, no key), gemini/kimi/claude/codex (own login).\n";
+    std::string provider = setup_readline("provider", "ollama");
+    for ( char& c : provider ) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::string def_model = agent::Config::default_model_for(provider);
+    std::string model = setup_readline("model", def_model);
+    std::string api_key;
+    if ( provider == "openai" || provider == "anthropic" || provider == "moonshot" || provider == "openrouter" )
+        api_key = setup_readline("api key (leave empty to use env var later)", "");
+    std::string offline = setup_readline("local-first offline mode? (y/N)", "n");
+    bool want_offline = ( offline == "y" || offline == "Y" || offline == "yes" );
+
+    std::filesystem::create_directories(std::filesystem::path(config_path).parent_path());
+    std::ofstream ofd(config_path, std::ios::out | std::ios::trunc);
+    if ( !ofd.is_open()) {
+        std::cerr << "cannot write " << config_path << std::endl;
+        return 1;
+    }
+    ofd << "provider: " << provider << "\n";
+    ofd << "model: " << model << "\n";
+    if ( !api_key.empty())
+        ofd << "api_key: " << api_key << "\n";
+    if ( want_offline )
+        ofd << "offline: true\n";
+    else if ( provider == "ollama" )
+        ofd << "# tip: offline: true disables web_search/fetch_url + HTTP MCP servers\n";
+    ofd.close();
+    std::cout << "wrote " << config_path << " — run ./agent to start\n";
+    return 0;
+}
+
 static usage_t make_usage(int argc, char **argv) {
 
     return usage_t{
@@ -53,6 +103,8 @@ static usage_t make_usage(int argc, char **argv) {
             { "insecure", { "I", "insecure", "run ALL tools without any confirmation, including dangerous commands" }},
             { "session", { "n", "session", "named session within this project (parallel conversations; default when unset)", usage_t::OPTIONAL }},
             { "steal_lock", { "S", "steal-lock", "take over this project's session even if another agent has it locked" }},
+            { "offline", { "", "offline", "local-first mode: no web_search/fetch_url and no HTTP MCP servers" }},
+            { "setup", { "", "setup", "guided first-time setup (writes provider/model/key to the config file) and exit" }},
             { "prompt", { "P", "prompt", "single prompt mode, exit after answer", usage_t::OPTIONAL }},
             { "profile", { "", "profile", "tool profile: full, code (default), research, review, minimal", usage_t::OPTIONAL }},
             { "output_format", { "o", "output-format", "single-prompt output: text (default) or json", usage_t::OPTIONAL }},
@@ -99,9 +151,15 @@ int main(int argc, char **argv) {
     if ( usage["config"] )
         config_path = agent::Config::expand_tilde(usage["config"].stringValue());
 
+    if ( usage["setup"] )
+        return run_setup(config_path);
+
+    bool first_run = !std::filesystem::exists(config_path);
     config.load(config_path);
     config.apply_cli(usage);
     config.ensure_home_dir();
+    if ( first_run && !usage["prompt"] && isatty(STDIN_FILENO))
+        std::cout << "No config at " << config_path << " — run ./agent --setup for a guided setup.\n";
 
     agent::install_signal_handlers();
 

@@ -92,6 +92,11 @@ provider.codex.model: gpt-5.6
 # real output. Toggle for a session in /settings ("redact secrets").
 # redact_secrets: true
 
+# First run? ./agent --setup asks provider/model/key and writes this file.
+# Local-first: offline: true disables web_search/fetch_url and remote (HTTP)
+# MCP servers; local stdio MCP servers still work. CLI: --offline.
+# offline: false
+
 # Output and context limits (see "Token limits" below).
 # max_tokens:      64K    # cap on a SINGLE reply; clamped to the model's ceiling
 # context_limit:   auto   # auto = 85% of the model's context window; 0 = unlimited

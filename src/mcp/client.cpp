@@ -632,6 +632,14 @@ bool Client::is_server_enabled(const std::string& name) const {
     return false;
 }
 
+void Client::set_http_enabled(bool allow) {
+    if ( allow )
+        return;
+    for ( auto& sp : _servers )
+        if ( sp->transport == Transport::http )
+            sp->enabled = false;
+}
+
 std::string Client::call_tool(const std::string& server, const std::string& tool, const JSON& args) {
     Server* s = find(server);
     if ( !s ) return "error: no MCP server named '" + server + "'";

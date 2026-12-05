@@ -149,11 +149,13 @@ const std::vector<CommandDoc>& command_catalog() {
     { "/changes", "", "[diff|revert <path|all>]", "Tools & safety", "files the agent changed",
       "Lists files created or modified this session. `/changes diff <path>` shows the "
       "diff vs the session-start version; `/changes revert <path|all>` restores it." },
-    { "/mcp", "", "[refresh|prompt <server> <name> [k=v]|enable <server>|disable <server>]", "Tools & safety",
+    { "/mcp", "", "[refresh|prompt <server> <name> [k=v]|enable <server>|disable <server>|add <name> <url>|add <name> -- <cmd>]", "Tools & safety",
       "MCP servers, tools, resources, prompts",
       "Shows configured MCP servers and their tools/resources/prompts. `refresh` "
       "reconnects; `prompt <server> <name> [k=v]` loads a server prompt into context. "
-      "`enable <server>` and `disable <server>` dynamically toggle servers." },
+      "`enable <server>` and `disable <server>` dynamically toggle servers. "
+      "`add <name> <https-url>` or `add <name> -- <command> [args]` saves a server "
+      "to ~/mcp.json without hand-editing JSON." },
     { "/advisor", "", "<on|off|model N>", "Tools & safety", "(claude) consult a stronger model",
       "Exposes a consult_advisor tool letting the model ask a stronger advisor model "
       "(default claude-opus) for a second opinion. `model <name>` sets which." },

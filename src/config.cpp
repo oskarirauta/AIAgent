@@ -783,6 +783,7 @@ void Config::load(const std::string& path) {
         else if ( key == "budget_tokens" ) budget_tokens = parse_size(value, budget_tokens, key);
         else if ( key == "web_search" ) web_search = parse_bool(value);
         else if ( key == "web_search_url" ) web_search_url = value;
+        else if ( key == "offline" ) offline = parse_bool(value);
         else if ( key == "prompt_cache" ) prompt_cache = parse_bool(value);
         else if ( key == "parallel_tools" ) parallel_tools = parse_bool(value);
         else if ( key == "stream_stall_timeout" ) stream_stall_timeout = parse_size(value, stream_stall_timeout, key);
@@ -899,6 +900,10 @@ void Config::apply_cli(const usage_t& usage) {
         tool_profile = common::to_lower(usage["profile"].stringValue());
     if ( usage["session"] )
         session_name = sanitize_session_name(usage["session"].stringValue());
+    if ( usage["offline"] )
+        offline = true;
+    if ( offline )
+        web_search = false; // offline implies no web tools
     // paste thresholds and oauth host/client id are config-file only (see load()).
 }
 

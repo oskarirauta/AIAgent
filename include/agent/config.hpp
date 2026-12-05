@@ -102,6 +102,10 @@ public:
     bool web_search = true;
     std::string web_search_url = "https://html.duckduckgo.com/html/";
 
+    // Offline / local-first mode for private users: no web_search/fetch_url and
+    // no HTTP MCP servers (local stdio servers still work). CLI: --offline.
+    bool offline = false;
+
     // Prompt caching: mark cache_control breakpoints (Anthropic/Claude) so the
     // stable prefix (tools + system + prior turns) is cached — cheaper + faster.
     // OpenAI/Kimi/DeepSeek cache automatically server-side, so this only changes

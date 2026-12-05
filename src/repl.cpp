@@ -445,6 +445,8 @@ void Repl::connect_mcp() {
     if ( n == 0 )
         return;
 
+    if ( _config.offline )
+        _mcp.set_http_enabled(false); // local stdio works offline, remote HTTP does not
     _mcp.connect_all();
     register_mcp_tools();
 }
@@ -546,6 +548,63 @@ std::string Repl::mcp_command(const std::string& args) {
         return "MCP server '" + server + "' " + ( en ? "enabled" : "disabled" );
     }
 
+    if ( sub == "add" ) {
+        std::string rest = args.substr(3);
+        rest = common::trim_ws(rest);
+        std::istringstream rs(rest);
+        std::string name;
+        rs >> name;
+        std::string tail = common::trim_ws(rest.substr(name.size()));
+        if ( name.empty() || tail.empty())
+            return "usage: /mcp add <name> <https-url>  |  /mcp add <name> -- <command> [args...]";
+        for ( char c : name )
+            if ( !( std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' )) return "error: server name must be [a-z0-9_-]";
+        std::string path = _config.home_dir + "/mcp.json";
+        std::string raw;
+        { std::ifstream ifd(path); if ( ifd.is_open()) { std::stringstream ss; ss << ifd.rdbuf(); raw = ss.str(); } }
+        JSON root;
+        bool have = false;
+        if ( !common::trim_ws(raw).empty()) {
+            try { root = JSON::parse(raw); have = true; } catch ( ... ) { return "error: cannot parse " + path; }
+            if ( root.contains("mcpServers") && root["mcpServers"] == JSON::TYPE::OBJECT &&
+                 root["mcpServers"].contains(name))
+                return "error: MCP server '" + name + "' already exists in " + path;
+        }
+        JSON entry;
+        if ( tail.rfind("http://", 0) == 0 || tail.rfind("https://", 0) == 0 ) {
+            entry = JSON::Object{ { "url", tail } };
+        } else {
+            if ( tail.rfind("--", 0) == 0 ) tail = common::trim_ws(tail.substr(2));
+            std::istringstream cs(tail);
+            std::string cmd;
+            cs >> cmd;
+            std::vector<JSON> jargs;
+            std::string a;
+            while ( cs >> a ) jargs.push_back(JSON(a));
+            if ( cmd.empty())
+                return "usage: /mcp add <name> <https-url>  |  /mcp add <name> -- <command> [args...]";
+            entry = JSON::Object{ { "command", cmd }, { "args", JSON(jargs) } };
+        }
+        try {
+            if ( !have ) {
+                root = JSON::Object{ { "mcpServers", JSON::Object{ { name, entry } } } };
+            } else if ( !root.contains("mcpServers") || root["mcpServers"] != JSON::TYPE::OBJECT ) {
+                return "error: " + path + " has no mcpServers object";
+            } else {
+                root.at("mcpServers").append({ name, entry });
+            }
+        } catch ( const std::exception& e ) {
+            return std::string("error: cannot update ") + path + ": " + e.what();
+        }
+        std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+        { std::ofstream ofd(path, std::ios::trunc); if ( !ofd.is_open()) return "error: cannot write " + path; ofd << root.dump(true); }
+        int n = _mcp.load_config(path, /*trusted=*/true);
+        (void)n;
+        _mcp.connect_all();
+        register_mcp_tools();
+        return "added MCP server '" + name + "' to " + path + " (restart picks it up if it did not connect)";
+    }
+
     if ( sub == "prompt" ) {
         std::string server, name;
         iss >> server >> name;
@@ -594,13 +653,15 @@ std::string Repl::mcp_command(const std::string& args) {
     }
     s += "\n\nmodel calls tools as mcp__<server>__<tool>"
          "\n/mcp refresh — re-list · /mcp prompt <server> <name> [k=v] — load a prompt"
-         "\n/mcp enable <server> · /mcp disable <server>";
+         "\n/mcp enable <server> · /mcp disable <server>"
+         "\n/mcp add <name> <https-url> · /mcp add <name> -- <command> [args] — save a server";
     return s;
 }
 
 void Repl::sync_web_search_tool() {
     // web_search and fetch_url are both network tools, gated by the same toggle.
-    bool want = _config.tools_enabled && _config.web_search;
+    // Offline mode implies neither is available.
+    bool want = _config.tools_enabled && _config.web_search && !_config.offline;
     if ( want && !_registry.has("web_search"))
         _registry.add(std::make_unique<tools::WebSearch>(_config.web_search_url));
     else if ( !want && _registry.has("web_search"))
